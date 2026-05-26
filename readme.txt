@@ -3,7 +3,7 @@ Contributors: multiposternl
 Tags: vacancies, jobs, recruitment, job board, vacatures
 Requires at least: 5.8
 Tested up to: 7.0
-Stable tag: 2.3
+Stable tag: 2.4
 Requires PHP: 7.4
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -101,6 +101,10 @@ No. The plugin works standalone without an API key. You can create and manage va
 Applications are sent via email to the configured notification address, or to the site admin email as a fallback.
 
 == Changelog ==
+
+= 2.4 =
+* Fix: the 2.2 identifier migration could be skipped on sites where the first admin_init after the upgrade fired without `manage_options` (editor-role user, custom roles, AJAX/cron contexts), leaving vacancies stored under the legacy `vacatures` post type and invisible in admin and on the front-end. The migration now re-checks for legacy `vacatures` / `cities` / `position` rows on every admin page load and renames any that remain, regardless of whether the `multiposter_migration_v22` flag was previously set
+* Fix: bust the posts and terms object-cache `last_changed` keys after the migration so cached query results pick up the renamed post type and taxonomies immediately
 
 = 2.3 =
 * Security: escape forward slashes in the JobPosting JSON-LD output so vacancy fields containing `</script>` cannot break out of the schema `<script>` tag

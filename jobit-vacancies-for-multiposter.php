@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       Jobit Vacancies for Multiposter
- * Version:           2.3
+ * Version:           2.4
  * Text Domain:       jobit-vacancies-for-multiposter
  * Domain Path:       /languages
  * Description:       Publiceer jouw vacatures vanuit Multiposter op je eigen WordPress website.
@@ -30,23 +30,52 @@ function multiposter_migrate_options() {
     }
 }
 
-// One-time migration of CPT and taxonomy identifiers introduced in 2.2.
+// Migration of CPT and taxonomy identifiers introduced in 2.2.
 // Old: 'vacatures' / 'cities' / 'position'.
 // New: 'multiposter_vacancy' / 'multiposter_city' / 'multiposter_position'.
 // User-facing URLs (rewrite slugs) and option defaults remain unchanged.
+// Re-checks on every admin_init: if the first admin page load after an upgrade
+// happened in a context without manage_options (editor-role user, custom role,
+// AJAX), the original one-shot version of this migration could be skipped and
+// the 'done' flag never set OR set without actually migrating. The COUNT
+// queries below target indexed columns so repeated checks are effectively free.
 add_action('admin_init', 'multiposter_maybe_migrate_v22_identifiers', 1);
 function multiposter_maybe_migrate_v22_identifiers() {
-    if (get_option('multiposter_migration_v22') === 'done') return;
-    if (!current_user_can('manage_options')) return;
+    if (!is_user_logged_in()) return;
 
     global $wpdb;
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time v2.2 identifier migration; guarded by 'multiposter_migration_v22' option.
-    $wpdb->update($wpdb->posts, array('post_type' => 'multiposter_vacancy'), array('post_type' => 'vacatures'));
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time v2.2 identifier migration.
-    $wpdb->update($wpdb->term_taxonomy, array('taxonomy' => 'multiposter_city'), array('taxonomy' => 'cities'));
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One-time v2.2 identifier migration.
-    $wpdb->update($wpdb->term_taxonomy, array('taxonomy' => 'multiposter_position'), array('taxonomy' => 'position'));
 
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Indexed COUNT against fixed literal; runs once per admin page load.
+    $posts_remaining = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type = 'vacatures'");
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Indexed COUNT against fixed literal.
+    $cities_remaining = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->term_taxonomy} WHERE taxonomy = 'cities'");
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Indexed COUNT against fixed literal.
+    $positions_remaining = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->term_taxonomy} WHERE taxonomy = 'position'");
+
+    if ($posts_remaining === 0 && $cities_remaining === 0 && $positions_remaining === 0) {
+        if (get_option('multiposter_migration_v22') !== 'done') {
+            update_option('multiposter_migration_v22', 'done');
+        }
+        return;
+    }
+
+    if ($posts_remaining > 0) {
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- v2.2 identifier migration.
+        $wpdb->update($wpdb->posts, array('post_type' => 'multiposter_vacancy'), array('post_type' => 'vacatures'));
+    }
+    if ($cities_remaining > 0) {
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- v2.2 identifier migration.
+        $wpdb->update($wpdb->term_taxonomy, array('taxonomy' => 'multiposter_city'), array('taxonomy' => 'cities'));
+    }
+    if ($positions_remaining > 0) {
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- v2.2 identifier migration.
+        $wpdb->update($wpdb->term_taxonomy, array('taxonomy' => 'multiposter_position'), array('taxonomy' => 'position'));
+    }
+
+    // Direct UPDATE queries bypass WP's object cache; bump last_changed so
+    // dependent cached queries for posts and terms are invalidated.
+    wp_cache_set('last_changed', microtime(), 'posts');
+    wp_cache_set('last_changed', microtime(), 'terms');
     flush_rewrite_rules();
     update_option('multiposter_migration_v22', 'done');
 }
