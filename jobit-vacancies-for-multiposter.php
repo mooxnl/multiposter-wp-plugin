@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       Jobit Vacancies for Multiposter
- * Version:           2.4
+ * Version:           2.5
  * Text Domain:       jobit-vacancies-for-multiposter
  * Domain Path:       /languages
  * Description:       Publiceer jouw vacatures vanuit Multiposter op je eigen WordPress website.
@@ -154,7 +154,7 @@ function multiposter_enqueue_frontend_scripts() {
         'multiposter-front-js',
         plugins_url('assets/js/multiposter-front.js', __FILE__),
         array('jquery'),
-        '2.1.0',
+        '2.5',
         true
     );
     // Enqueue the registered script

@@ -112,7 +112,10 @@ jQuery(document).ready(function($) {
                 $('.multiposter-loader').removeAttr('hidden');
             },
             success: function(response) {
-                var data = JSON.parse(response);
+                // 2.3 switched the server to wp_send_json (application/json), so
+                // jQuery has already parsed the body. Accept either an object or
+                // a JSON string for safety across cached browsers.
+                var data = typeof response === 'string' ? JSON.parse(response) : response;
                 $('.multiposter-loader').attr('hidden', '');
                 $('.multiposter-vacancies').html(data.html);
                 $('.multiposter-pagination').html(data.pagination);
