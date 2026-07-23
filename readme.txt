@@ -3,7 +3,7 @@ Contributors: multiposternl
 Tags: vacancies, jobs, recruitment, job board, vacatures
 Requires at least: 5.8
 Tested up to: 7.0
-Stable tag: 2.5
+Stable tag: 2.6
 Requires PHP: 7.4
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -101,6 +101,14 @@ No. The plugin works standalone without an API key. You can create and manage va
 Applications are sent via email to the configured notification address, or to the site admin email as a fallback.
 
 == Changelog ==
+
+= 2.6 =
+* Fix: duplicate vacancies. Three root causes are closed and existing duplicates are cleaned up automatically:
+* The `jobit_id` lookup during sync only saw published posts, so a vacancy that had been trashed by the expiry pass and later reappeared in the feed was inserted as a fresh duplicate. The lookup now covers all statuses and restores the trashed copy (including its original slug) instead
+* Added an atomic lock around the sync so overlapping runs (WP-Cron firing again during a slow sync, or "Vacatures nu ophalen" clicked while a cron sync runs) can no longer race each other into inserting the same vacancy twice. The button now reports when a sync is already running
+* The 2.2 identifier migration now also runs at the start of every sync, closing the window where a cron sync fired after the plugin update but before any admin visit and re-imported the whole feed next to the still-unmigrated legacy `vacatures` posts
+* New cleanup pass on every sync: when multiple live posts share one `jobit_id`, the copy the sync maintains (published, most recently updated) is kept and the others are moved to trash — duplicate pairs left behind by older versions disappear on the next sync
+* The Import Log "Verwijderd" column now records the number of trashed posts (expired plus duplicates) instead of always 0
 
 = 2.5 =
 * Fix: the archive filter spinner kept loading after switching to `wp_send_json` in 2.3. jQuery now receives an already-parsed object on the `application/json` response, so the success handler no longer calls `JSON.parse` on it (which produced `"[object Object]" is not valid JSON`). The handler now accepts either an object or a string for safety.

@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       Jobit Vacancies for Multiposter
- * Version:           2.5
+ * Version:           2.6
  * Text Domain:       jobit-vacancies-for-multiposter
  * Domain Path:       /languages
  * Description:       Publiceer jouw vacatures vanuit Multiposter op je eigen WordPress website.
@@ -42,7 +42,16 @@ function multiposter_migrate_options() {
 add_action('admin_init', 'multiposter_maybe_migrate_v22_identifiers', 1);
 function multiposter_maybe_migrate_v22_identifiers() {
     if (!is_user_logged_in()) return;
+    multiposter_run_v22_identifier_migration();
+}
 
+// Also called at the start of every sync (see multiposter_sync_callback):
+// if WP-Cron fires after the plugin files update but before any admin visit,
+// legacy 'vacatures' rows are invisible to the jobit_id dedup lookup (which
+// queries post_type 'multiposter_vacancy') and every vacancy in the feed
+// would be inserted again — duplicated once the migration later renames the
+// legacy rows.
+function multiposter_run_v22_identifier_migration() {
     global $wpdb;
 
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Indexed COUNT against fixed literal; runs once per admin page load.
@@ -1201,60 +1210,108 @@ function multiposter_fetch_api($current_page) {
     return null;
 }
 
+// Concurrency lock around the sync. Overlapping runs (WP-Cron firing again
+// while a slow sync is still sideloading images, or the "Vacatures nu
+// ophalen" button clicked during a cron sync) both pass the check-then-insert
+// in multiposter_insert_job() and insert the same vacancy twice. INSERT
+// IGNORE against the options table is atomic where get/set_transient is not.
+function multiposter_acquire_sync_lock() {
+    global $wpdb;
+    $timeout = 10 * MINUTE_IN_SECONDS;
+
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic lock acquisition; add_option()/transients cannot guarantee a single winner.
+    $acquired = $wpdb->query($wpdb->prepare(
+        "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES ('multiposter_sync_lock', %s, 'no')",
+        (string) time()
+    ));
+    if ($acquired) return true;
+
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read the lock row directly; the options cache may be stale for a row inserted above.
+    $lock_time = (int) $wpdb->get_var("SELECT option_value FROM {$wpdb->options} WHERE option_name = 'multiposter_sync_lock'");
+    if ($lock_time > time() - $timeout) {
+        return false; // Another sync is running.
+    }
+
+    // Lock left behind by a crashed sync — take it over.
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Stale lock takeover.
+    $wpdb->query($wpdb->prepare("UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = 'multiposter_sync_lock'", (string) time()));
+    return true;
+}
+
+function multiposter_release_sync_lock() {
+    delete_option('multiposter_sync_lock');
+}
+
 function multiposter_sync_callback() {
     $api_key = get_option('multiposter_api_key');
-    if (!$api_key) return;
+    if (!$api_key) return false;
 
-    do_action('multiposter_before_sync');
-
-    $start_time = microtime(true);
-    $current_page = get_option('multiposter_current_page', 1);
-    $vacancies = multiposter_fetch_api($current_page);
-
-    if ($vacancies === null) return; // Error already logged in multiposter_fetch_api
-
-    if (empty($vacancies['data']['vacancies'])) {
-        update_option('multiposter_current_page', 1);
-        $vacancies = multiposter_fetch_api(1);
-        if ($vacancies === null) return;
+    if (!multiposter_acquire_sync_lock()) {
+        return false;
     }
 
-    $jobs_list = isset($vacancies['data']['vacancies']) ? $vacancies['data']['vacancies'] : array();
-    $sync_count = 0;
+    try {
+        // Rename any lingering legacy 'vacatures' rows BEFORE deduping against
+        // 'multiposter_vacancy', so a cron sync that fires between the plugin
+        // update and the first admin visit cannot re-import the whole feed.
+        multiposter_run_v22_identifier_migration();
 
-    if ($jobs_list) {
-        foreach ($jobs_list as $job) {
-            multiposter_insert_job($job);
-            $sync_count++;
+        do_action('multiposter_before_sync');
+
+        $start_time = microtime(true);
+        $current_page = get_option('multiposter_current_page', 1);
+        $vacancies = multiposter_fetch_api($current_page);
+
+        if ($vacancies === null) return null; // Error already logged in multiposter_fetch_api
+
+        if (empty($vacancies['data']['vacancies'])) {
+            update_option('multiposter_current_page', 1);
+            $vacancies = multiposter_fetch_api(1);
+            if ($vacancies === null) return null;
         }
+
+        $jobs_list = isset($vacancies['data']['vacancies']) ? $vacancies['data']['vacancies'] : array();
+        $sync_count = 0;
+
+        if ($jobs_list) {
+            foreach ($jobs_list as $job) {
+                multiposter_insert_job($job);
+                $sync_count++;
+            }
+        }
+
+        $last_one = isset($vacancies['meta']['last_page']) ? $vacancies['meta']['last_page'] : 1;
+        if ($current_page < $last_one) {
+            update_option('multiposter_current_page', $current_page + 1);
+        } else {
+            update_option('multiposter_current_page', 1);
+        }
+
+        $trashed_count = multiposter_cleanup_duplicate_jobs();
+        $trashed_count += multiposter_update_expired_jobs();
+
+        // Invalidate caches (Feature 16)
+        multiposter_invalidate_caches();
+
+        $duration = round(microtime(true) - $start_time, 2);
+        update_option('multiposter_last_sync', array(
+            'time' => current_time('mysql'),
+            'status' => 'success',
+            // translators: %d is the number of synced vacancies.
+            'message' => sprintf(__('%d vacatures gesynchroniseerd', 'jobit-vacancies-for-multiposter'), $sync_count),
+            'count' => $sync_count,
+            'duration' => $duration,
+        ));
+
+        // Feature 6: Log sync
+        multiposter_log_sync($sync_count, $trashed_count, $duration);
+
+        do_action('multiposter_after_sync', $sync_count, $duration);
+
+        return $sync_count;
+    } finally {
+        multiposter_release_sync_lock();
     }
-
-    $last_one = isset($vacancies['meta']['last_page']) ? $vacancies['meta']['last_page'] : 1;
-    if ($current_page < $last_one) {
-        update_option('multiposter_current_page', $current_page + 1);
-    } else {
-        update_option('multiposter_current_page', 1);
-    }
-
-    multiposter_update_expired_jobs();
-
-    // Invalidate caches (Feature 16)
-    multiposter_invalidate_caches();
-
-    $duration = round(microtime(true) - $start_time, 2);
-    update_option('multiposter_last_sync', array(
-        'time' => current_time('mysql'),
-        'status' => 'success',
-        // translators: %d is the number of synced vacancies.
-        'message' => sprintf(__('%d vacatures gesynchroniseerd', 'jobit-vacancies-for-multiposter'), $sync_count),
-        'count' => $sync_count,
-        'duration' => $duration,
-    ));
-
-    // Feature 6: Log sync
-    multiposter_log_sync($sync_count, 0, $duration);
-
-    do_action('multiposter_after_sync', $sync_count, $duration);
 }
 
 
@@ -1373,28 +1430,56 @@ function multiposter_insert_job($job) {
     $contact = $contact['first_name'].' '.$contact['last_name'];
     $position = $job['position'];
 
-    // Check if job post already exists by 'jobit_id'
+    // Check if job post already exists by 'jobit_id'. Statuses must be listed
+    // explicitly: get_posts defaults to 'publish' only (and 'any' still skips
+    // trash), which made trashed or drafted copies invisible here — a vacancy
+    // trashed by the expiry pass that reappeared in the feed was inserted as a
+    // fresh duplicate instead of being restored.
     // phpcs:disable WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Required to look up an existing post by its external unique 'jobit_id' during API sync.
     $existing_posts = get_posts([
         'post_type'   => 'multiposter_vacancy',
+        'post_status' => ['publish', 'future', 'draft', 'pending', 'private', 'trash'],
         'meta_query'  => [
             [
                 'key'   => 'jobit_id',
                 'value' => $job['id'],
             ],
         ],
-        'numberposts' => 1,
+        'numberposts' => -1,
+        'orderby'     => 'modified',
+        'order'       => 'DESC',
     ]);
     // phpcs:enable WordPress.DB.SlowDBQuery.slow_db_query_meta_query
 
-    if(isset($existing_posts[0]->ID)){
-        $post_id = $existing_posts[0]->ID;
+    // Prefer the copy the sync has been maintaining: published first, then the
+    // most recently modified non-trash copy, then trash. Any extra copies are
+    // collapsed by multiposter_cleanup_duplicate_jobs() at the end of the sync.
+    $existing_post = null;
+    foreach ($existing_posts as $candidate) {
+        if ($candidate->post_status === 'publish') {
+            $existing_post = $candidate;
+            break;
+        }
+        if (!$existing_post || ($existing_post->post_status === 'trash' && $candidate->post_status !== 'trash')) {
+            $existing_post = $candidate;
+        }
+    }
+
+    if($existing_post){
+        $post_id = $existing_post->ID;
         $post_data = [
             'ID'           => $post_id,
             'post_title'   => $title,
             'post_content' => $full_text,
             'post_excerpt' => $description
         ];
+        if ($existing_post->post_status === 'trash') {
+            // Expired vacancy back in the feed: restore it. wp_untrash_post()
+            // also strips the '__trashed' slug suffix; it leaves the post in
+            // draft, so publish explicitly. Deliberate drafts are left alone.
+            wp_untrash_post($post_id);
+            $post_data['post_status'] = 'publish';
+        }
         wp_update_post($post_data);
     }
     else{
@@ -1594,6 +1679,7 @@ function multiposter_import_log_callback() {
 }
 
 function multiposter_update_expired_jobs() {
+    $trashed = 0;
     $api_key = get_option('multiposter_api_key');
     if($api_key){
         $url = 'https://app.jobit.nl/api/vacancies/channel/62?limit=9999';
@@ -1627,12 +1713,77 @@ function multiposter_update_expired_jobs() {
                     $multiposter_id = get_post_meta($post_id, 'jobit_id', true);
                     if (!in_array($multiposter_id, $jobs_id)) {
                         wp_trash_post($post_id);
+                        $trashed++;
                     }
                 }
                 wp_reset_postdata();
             }
         }
     }
+    return $trashed;
+}
+
+// A jobit_id must map to exactly one live post. Historic bugs (the 2.2
+// migration racing WP-Cron, overlapping syncs before the sync lock) created
+// pairs that nothing ever removed: the expiry pass keeps every post whose
+// jobit_id is still in the feed — true for both copies — and the sync only
+// updates one of them. Keep the copy the sync maintains (published, most
+// recently modified) and trash the rest. Runs on every sync; the detection
+// query is a single aggregate and returns nothing on healthy sites.
+function multiposter_cleanup_duplicate_jobs() {
+    global $wpdb;
+
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Aggregate duplicate detection across postmeta; acted on immediately.
+    $duplicate_jobit_ids = $wpdb->get_col(
+        "SELECT pm.meta_value
+         FROM {$wpdb->postmeta} pm
+         INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+         WHERE pm.meta_key = 'jobit_id'
+           AND pm.meta_value != ''
+           AND p.post_type = 'multiposter_vacancy'
+           AND p.post_status NOT IN ('trash', 'auto-draft')
+         GROUP BY pm.meta_value
+         HAVING COUNT(DISTINCT p.ID) > 1"
+    );
+
+    $trashed = 0;
+    foreach ($duplicate_jobit_ids as $duplicate_jobit_id) {
+        // phpcs:disable WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- Bounded to jobit_ids already known to be duplicated.
+        $copies = get_posts(array(
+            'post_type'   => 'multiposter_vacancy',
+            'post_status' => array('publish', 'future', 'draft', 'pending', 'private'),
+            'meta_query'  => array(
+                array(
+                    'key'   => 'jobit_id',
+                    'value' => $duplicate_jobit_id,
+                ),
+            ),
+            'numberposts' => -1,
+            'orderby'     => 'modified',
+            'order'       => 'DESC',
+        ));
+        // phpcs:enable WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+        if (count($copies) < 2) continue;
+
+        $keep_id = null;
+        foreach ($copies as $copy) {
+            if ($copy->post_status === 'publish') {
+                $keep_id = $copy->ID;
+                break;
+            }
+        }
+        if (!$keep_id) {
+            $keep_id = $copies[0]->ID;
+        }
+
+        foreach ($copies as $copy) {
+            if ($copy->ID === $keep_id) continue;
+            wp_trash_post($copy->ID);
+            $trashed++;
+        }
+    }
+
+    return $trashed;
 }
 
 
@@ -1642,6 +1793,13 @@ function multiposter_ajax_import_jobs() {
         wp_send_json_error(array('message' => 'Unauthorized'), 403);
     }
     $res = multiposter_sync_callback();
+    if ($res === false) {
+        wp_send_json(array(
+            'status' => 'skipped',
+            'message' => __('Er draait al een synchronisatie. Probeer het over enkele minuten opnieuw.', 'jobit-vacancies-for-multiposter'),
+            'response' => $res,
+        ));
+    }
     $response = array(
         'status' => 'success',
         'message' => 'AJAX request received successfully!',
