@@ -5,6 +5,7 @@ import { __ } from '@wordpress/i18n';
 import { useSelect } from '@wordpress/data';
 
 registerBlockType('multiposter/share-buttons', {
+    apiVersion: 3,
     title: __('Share Buttons', 'jobit-vacancies-for-multiposter'),
     icon: 'share',
     category: 'widgets',

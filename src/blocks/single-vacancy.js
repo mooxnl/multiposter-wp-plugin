@@ -4,6 +4,7 @@ import { PanelBody, TextControl } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
 
 registerBlockType('multiposter/single-vacancy', {
+    apiVersion: 3,
     title: __('Single Vacancy', 'jobit-vacancies-for-multiposter'),
     icon: 'id',
     category: 'widgets',

@@ -5,6 +5,7 @@ import { __ } from '@wordpress/i18n';
 import { useSelect } from '@wordpress/data';
 
 registerBlockType('multiposter/vacancy-images', {
+    apiVersion: 3,
     title: __('Vacancy Image Grid', 'jobit-vacancies-for-multiposter'),
     icon: 'format-gallery',
     category: 'widgets',

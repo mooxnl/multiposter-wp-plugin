@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       Jobit Vacancies for Multiposter
- * Version:           2.6
+ * Version:           2.7
  * Text Domain:       jobit-vacancies-for-multiposter
  * Domain Path:       /languages
  * Description:       Publiceer jouw vacatures vanuit Multiposter op je eigen WordPress website.
@@ -163,7 +163,7 @@ function multiposter_enqueue_frontend_scripts() {
         'multiposter-front-js',
         plugins_url('assets/js/multiposter-front.js', __FILE__),
         array('jquery'),
-        '2.5',
+        '2.7',
         true
     );
     // Enqueue the registered script
@@ -1812,12 +1812,18 @@ add_action('wp_ajax_multiposter_import_jobs_action', 'multiposter_ajax_import_jo
 
 
 
+// Archive markup for embedding inside a page (shortcode and block). The
+// full-page template/archive-jobs.php wraps the same partial in
+// get_header()/get_footer(), which must not run inside post content.
+function multiposter_render_archive() {
+    ob_start();
+    include plugin_dir_path(__FILE__) . 'template/archive-content.php';
+    return ob_get_clean();
+}
+
 add_shortcode( 'multiposter_archive', 'multiposter_shortcode_archive' );
 function multiposter_shortcode_archive( $atts ) {
-    ob_start();
-    include_once('template/archive-jobs.php');
-    $content = ob_get_clean();
-    return $content;
+    return multiposter_render_archive();
 }
 
 add_filter('template_include', 'multiposter_custom_archive_template');
@@ -1945,7 +1951,7 @@ function multiposter_render_job_card($job_id, $show_favorites = true) {
 
 // SSR: Render first page of vacancies server-side
 function multiposter_render_archive_page_ssr($per_page, $show_favorites) {
-    $cache_key = 'multiposter_ssr_page1_' . $per_page;
+    $cache_key = 'multiposter_ssr_page1_' . $per_page . '_v' . multiposter_cache_version();
     $cache_duration = get_option('multiposter_cache_duration', 3600);
     if ($cache_duration > 0) {
         $cached = get_transient($cache_key);
@@ -2017,7 +2023,7 @@ function multiposter_ajax_archive() {
     // Cache key uses only sanitized values (intval/sanitize_text_field above)
     $cache_duration = get_option('multiposter_cache_duration', 3600);
     $favorites_enabled = get_option('multiposter_favorites_enabled', 1);
-    $cache_key = 'multiposter_archive_' . md5(serialize(array($posts_per_page, $paged, $selected_cities, $selected_postions, $keyword, $salary_min, $salary_max, $favorites_enabled)));
+    $cache_key = 'multiposter_archive_' . md5(serialize(array($posts_per_page, $paged, $selected_cities, $selected_postions, $keyword, $salary_min, $salary_max, $favorites_enabled, multiposter_cache_version())));
     if ($cache_duration > 0) {
         $cached = get_transient($cache_key);
         // is_array() guard discards stale string-encoded payloads from older plugin versions.
@@ -2644,6 +2650,20 @@ function multiposter_render_application_form($post_id) {
     return apply_filters('multiposter_application_form_html', $html, $post_id);
 }
 
+// Attribution value supplied by the browser (utm_source, else the referring
+// host; see assets/js/multiposter-front.js). It is visitor-controlled input
+// bound for the API, so it is reduced to a conservative character set and
+// length rather than forwarded as received. Falls back to the historic
+// 'wordpress' value when nothing was captured, so direct traffic is unchanged.
+function multiposter_get_submitted_source() {
+    $source = isset($_POST['multiposter_source']) ? sanitize_text_field(wp_unslash($_POST['multiposter_source'])) : '';
+    $source = preg_replace('/[^A-Za-z0-9._\- ]/', '', $source);
+    $source = trim(preg_replace('/\s+/', ' ', $source));
+    $source = substr($source, 0, 100);
+
+    return $source !== '' ? $source : 'wordpress';
+}
+
 // AJAX handler for application form
 add_action('wp_ajax_multiposter_apply', 'multiposter_handle_application');
 add_action('wp_ajax_nopriv_multiposter_apply', 'multiposter_handle_application');
@@ -2714,7 +2734,7 @@ function multiposter_handle_application() {
             'email' => $email_addr,
             'tel' => $tel,
             'motivation' => $motivation,
-            'source' => 'wordpress',
+            'source' => multiposter_get_submitted_source(),
             'channel_id' => '62',
         );
 
@@ -2907,7 +2927,7 @@ function multiposter_handle_registration() {
             'email' => $email_addr,
             'tel' => $tel,
             'motivation' => $motivation,
-            'source' => 'wordpress',
+            'source' => multiposter_get_submitted_source(),
             'channel_id' => '62',
         );
 
@@ -3050,11 +3070,35 @@ function multiposter_og_tags() {
 // =============================================
 // Feature 16: Cache Invalidation
 // =============================================
+// Part of every archive cache key. Bumping it on invalidation makes stale
+// entries unreachable even where the DELETE below cannot remove them: a
+// persistent object cache (Redis, Memcached) stores transients outside the
+// options table.
+function multiposter_cache_version() {
+    return (int) get_option('multiposter_cache_version', 0);
+}
+
 function multiposter_invalidate_caches() {
     global $wpdb;
+    update_option('multiposter_cache_version', multiposter_cache_version() + 1, true);
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
     $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '_transient_multiposter_archive_%' OR option_name LIKE '_transient_timeout_multiposter_archive_%' OR option_name LIKE '_transient_multiposter_ssr_%' OR option_name LIKE '_transient_timeout_multiposter_ssr_%'");
 }
+
+// Vacancies created, edited, trashed, restored or deleted outside the sync
+// (standalone mode, manual edits) must also clear the archive caches. Deferred
+// to shutdown so a sync saving hundreds of posts invalidates once, not per post.
+function multiposter_schedule_cache_invalidation() {
+    if (!has_action('shutdown', 'multiposter_invalidate_caches')) {
+        add_action('shutdown', 'multiposter_invalidate_caches');
+    }
+}
+add_action('save_post_multiposter_vacancy', 'multiposter_schedule_cache_invalidation');
+add_action('deleted_post', function ($post_id, $post) {
+    if ($post && $post->post_type === 'multiposter_vacancy') {
+        multiposter_schedule_cache_invalidation();
+    }
+}, 10, 2);
 
 // =============================================
 // Feature 17: Gutenberg Blocks
@@ -3066,9 +3110,10 @@ function multiposter_register_blocks() {
 
     // Vacancy Archive Block
     if (file_exists($blocks_dir . 'vacancy-archive.js')) {
-        wp_register_script('multiposter-block-archive', plugins_url('assets/js/blocks/vacancy-archive.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n'), '2.1.0', true);
+        wp_register_script('multiposter-block-archive', plugins_url('assets/js/blocks/vacancy-archive.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n'), '2.7', true);
         register_block_type('multiposter/vacancy-archive', array(
             'editor_script' => 'multiposter-block-archive',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_archive_render',
             'attributes' => array(
                 'postsPerPage' => array('type' => 'number', 'default' => 10),
@@ -3079,9 +3124,10 @@ function multiposter_register_blocks() {
 
     // Latest Vacancies Block
     if (file_exists($blocks_dir . 'latest-vacancies.js')) {
-        wp_register_script('multiposter-block-latest', plugins_url('assets/js/blocks/latest-vacancies.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n'), '2.1.0', true);
+        wp_register_script('multiposter-block-latest', plugins_url('assets/js/blocks/latest-vacancies.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n'), '2.7', true);
         register_block_type('multiposter/latest-vacancies', array(
             'editor_script' => 'multiposter-block-latest',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_latest_render',
             'attributes' => array(
                 'count' => array('type' => 'number', 'default' => 3),
@@ -3092,9 +3138,10 @@ function multiposter_register_blocks() {
 
     // Single Vacancy Block
     if (file_exists($blocks_dir . 'single-vacancy.js')) {
-        wp_register_script('multiposter-block-single', plugins_url('assets/js/blocks/single-vacancy.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n'), '2.1.0', true);
+        wp_register_script('multiposter-block-single', plugins_url('assets/js/blocks/single-vacancy.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n'), '2.7', true);
         register_block_type('multiposter/single-vacancy', array(
             'editor_script' => 'multiposter-block-single',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_single_render',
             'attributes' => array(
                 'vacancyId' => array('type' => 'string', 'default' => ''),
@@ -3104,9 +3151,10 @@ function multiposter_register_blocks() {
 
     // Vacancy Search Block
     if (file_exists($blocks_dir . 'vacancy-search.js')) {
-        wp_register_script('multiposter-block-search', plugins_url('assets/js/blocks/vacancy-search.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-i18n'), '2.1.0', true);
+        wp_register_script('multiposter-block-search', plugins_url('assets/js/blocks/vacancy-search.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-i18n'), '2.7', true);
         register_block_type('multiposter/vacancy-search', array(
             'editor_script' => 'multiposter-block-search',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_search_render',
         ));
     }
@@ -3115,9 +3163,10 @@ function multiposter_register_blocks() {
     $context_deps = array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components', 'wp-i18n', 'wp-data');
 
     if (file_exists($blocks_dir . 'application-form.js')) {
-        wp_register_script('multiposter-block-application-form', plugins_url('assets/js/blocks/application-form.js', __FILE__), $context_deps, '2.1.0', true);
+        wp_register_script('multiposter-block-application-form', plugins_url('assets/js/blocks/application-form.js', __FILE__), $context_deps, '2.7', true);
         register_block_type('multiposter/application-form', array(
             'editor_script' => 'multiposter-block-application-form',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_application_form_render',
             'attributes' => array(
                 'vacancyId' => array('type' => 'string', 'default' => ''),
@@ -3127,9 +3176,10 @@ function multiposter_register_blocks() {
 
     // Vacancy Images Block
     if (file_exists($blocks_dir . 'vacancy-images.js')) {
-        wp_register_script('multiposter-block-vacancy-images', plugins_url('assets/js/blocks/vacancy-images.js', __FILE__), $context_deps, '2.1.0', true);
+        wp_register_script('multiposter-block-vacancy-images', plugins_url('assets/js/blocks/vacancy-images.js', __FILE__), $context_deps, '2.7', true);
         register_block_type('multiposter/vacancy-images', array(
             'editor_script' => 'multiposter-block-vacancy-images',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_images_render',
             'attributes' => array(
                 'vacancyId' => array('type' => 'string', 'default' => ''),
@@ -3139,9 +3189,10 @@ function multiposter_register_blocks() {
 
     // Share Buttons Block
     if (file_exists($blocks_dir . 'share-buttons.js')) {
-        wp_register_script('multiposter-block-share-buttons', plugins_url('assets/js/blocks/share-buttons.js', __FILE__), $context_deps, '2.1.0', true);
+        wp_register_script('multiposter-block-share-buttons', plugins_url('assets/js/blocks/share-buttons.js', __FILE__), $context_deps, '2.7', true);
         register_block_type('multiposter/share-buttons', array(
             'editor_script' => 'multiposter-block-share-buttons',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_share_render',
             'attributes' => array(
                 'vacancyId' => array('type' => 'string', 'default' => ''),
@@ -3151,9 +3202,10 @@ function multiposter_register_blocks() {
 
     // Related Vacancies Block
     if (file_exists($blocks_dir . 'related-vacancies.js')) {
-        wp_register_script('multiposter-block-related-vacancies', plugins_url('assets/js/blocks/related-vacancies.js', __FILE__), $context_deps, '2.1.0', true);
+        wp_register_script('multiposter-block-related-vacancies', plugins_url('assets/js/blocks/related-vacancies.js', __FILE__), $context_deps, '2.7', true);
         register_block_type('multiposter/related-vacancies', array(
             'editor_script' => 'multiposter-block-related-vacancies',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_related_render',
             'attributes' => array(
                 'vacancyId' => array('type' => 'string', 'default' => ''),
@@ -3164,9 +3216,10 @@ function multiposter_register_blocks() {
 
     // Registration Form Block
     if (file_exists($blocks_dir . 'registration-form.js')) {
-        wp_register_script('multiposter-block-registration-form', plugins_url('assets/js/blocks/registration-form.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-i18n'), '2.1.0', true);
+        wp_register_script('multiposter-block-registration-form', plugins_url('assets/js/blocks/registration-form.js', __FILE__), array('wp-blocks', 'wp-element', 'wp-block-editor', 'wp-i18n'), '2.7', true);
         register_block_type('multiposter/registration-form', array(
             'editor_script' => 'multiposter-block-registration-form',
+            'api_version' => 3,
             'render_callback' => 'multiposter_block_registration_form_render',
         ));
     }
@@ -3177,9 +3230,7 @@ function multiposter_block_registration_form_render() {
 }
 
 function multiposter_block_archive_render($attributes) {
-    ob_start();
-    include(plugin_dir_path(__FILE__) . 'template/archive-jobs.php');
-    return ob_get_clean();
+    return multiposter_render_archive();
 }
 
 function multiposter_block_latest_render($attributes) {

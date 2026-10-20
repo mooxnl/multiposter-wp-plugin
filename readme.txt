@@ -2,8 +2,8 @@
 Contributors: multiposternl
 Tags: vacancies, jobs, recruitment, job board, vacatures
 Requires at least: 5.8
-Tested up to: 7.0
-Stable tag: 2.6
+Tested up to: 7.1
+Stable tag: 2.7
 Requires PHP: 7.4
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -73,10 +73,11 @@ This plugin connects to external services under specific conditions. The plugin 
 Used to synchronize vacancies and, optionally, to submit job applications and candidate registrations. Only contacted when a Multiposter API key is configured in the plugin settings.
 
 * What is sent — vacancy synchronisation: the configured API key and vacancy fetch parameters (channel ID, page, limit). No visitor data.
-* What is sent — application form submissions (when "API" or "API and email" is selected for the application form): the configured API key and the form fields the visitor provides (name, email, phone, message, uploaded CV, vacancy ID).
-* What is sent — registration form submissions (when "API" or "API and email" is selected for the registration form): the configured API key and the form fields the visitor provides (first name, last name, email, phone, motivation, optional uploaded CV).
+* What is sent — application form submissions (when "API" or "API and email" is selected for the application form): the configured API key and the form fields the visitor provides (name, email, phone, message, uploaded CV, vacancy ID), plus the attribution value described below.
+* What is sent — registration form submissions (when "API" or "API and email" is selected for the registration form): the configured API key and the form fields the visitor provides (first name, last name, email, phone, motivation, optional uploaded CV), plus the attribution value described below.
 * When it is sent: on the scheduled vacancy sync interval, on manual re-sync from the admin screen, when a visitor submits the application form, and when a visitor submits the registration form.
 * Endpoints contacted: `https://app.jobit.nl/api/vacancies/channel/{channel_id}` (vacancy sync) and `https://app.jobit.nl/api/candidates` (job applications and candidate registrations, distinguished by a `type` field in the request body).
+* What is sent — attribution value: both form submissions include a `source` value recording where the visit originated: the `utm_source` parameter of the campaign link the visitor arrived through, or the referring domain when no campaign parameter is present, or `wordpress` for direct traffic. To survive the journey from landing page to form it is kept in the visitor's own browser (localStorage, key `multiposter_source`) for 30 days; it never leaves the browser except as part of a form the visitor submits.
 * Service: operated by Multiposter.
 * Terms of service: https://multiposter.nl/informatie/voorwaarden
 * Privacy policy: https://multiposter.nl/informatie/privacy-policy
@@ -101,6 +102,15 @@ No. The plugin works standalone without an API key. You can create and manage va
 Applications are sent via email to the configured notification address, or to the site admin email as a fallback.
 
 == Changelog ==
+
+= 2.7 =
+* Tested with WordPress 7.1
+* New: applications and registrations now report where the candidate came from. The `source` field carries the `utm_source` of the campaign link the visitor arrived through, falling back to the referring domain, and to `wordpress` for direct traffic as before. Attribution is first-touch, captured in the browser and kept for 30 days, so a visitor who lands on a vacancy from a campaign and applies several pages later is still attributed correctly. An explicit campaign link always replaces a stored referrer
+* Blocks now register with block API version 3. They were registered on the legacy v1 API while using `useBlockProps`, which logged a console warning per block and wrapped every block twice in the editor (duplicate element IDs). Compatible with the always-iframed post editor in WordPress 7.1
+* Fix: every single vacancy page fired a needless `admin-ajax.php` request for the vacancy archive and then threw a JavaScript error (`Cannot read properties of undefined`) trying to scroll to an archive that is not on the page. The archive is now only fetched when its container is actually present, removing one uncached PHP request per vacancy page view
+* Fix: the Vacancy Archive block and the `[multiposter_archive]` shortcode no longer output a second complete HTML document (`<!DOCTYPE>`, theme header and footer) inside the page content. The archive markup moved to `template/archive-content.php`; `template/archive-jobs.php` remains the full-page template for the vacancy archive
+* Fix: the archive stayed stale for up to the cache duration (default one hour) after a vacancy was created, edited, trashed or deleted by hand, because only the API sync cleared the cache. Manual changes now clear it too
+* Fix: clearing the archive cache had no effect on sites with a persistent object cache (Redis, Memcached), which store transients outside the options table. Archive cache keys now include a version number that is bumped on every invalidation
 
 = 2.6 =
 * Fix: duplicate vacancies. Three root causes are closed and existing duplicates are cleaned up automatically:

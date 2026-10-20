@@ -5,6 +5,7 @@ import { __ } from '@wordpress/i18n';
 import { useSelect } from '@wordpress/data';
 
 registerBlockType('multiposter/application-form', {
+    apiVersion: 3,
     title: __('Application Form', 'jobit-vacancies-for-multiposter'),
     icon: 'email',
     category: 'widgets',

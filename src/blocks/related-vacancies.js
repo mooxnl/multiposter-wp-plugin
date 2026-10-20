@@ -5,6 +5,7 @@ import { __ } from '@wordpress/i18n';
 import { useSelect } from '@wordpress/data';
 
 registerBlockType('multiposter/related-vacancies', {
+    apiVersion: 3,
     title: __('Related Vacancies', 'jobit-vacancies-for-multiposter'),
     icon: 'networking',
     category: 'widgets',

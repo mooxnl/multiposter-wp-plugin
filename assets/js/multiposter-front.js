@@ -126,15 +126,23 @@ jQuery(document).ready(function($) {
                     $('#multiposter-show-favorites').trigger('change');
                 }
 
-                $('html, body').animate({
-                    scrollTop: $('.multiposter-archive').offset().top
-                }, 800);
+                var $archive = $('.multiposter-archive');
+                if ($archive.length) {
+                    $('html, body').animate({
+                        scrollTop: $archive.offset().top
+                    }, 800);
+                }
             }
         });
     }
 
-    // SSR: Only load via AJAX if the container is empty (no SSR content)
-    if ($('.multiposter-vacancies').children().length === 0) {
+    // SSR: Only load via AJAX when the archive is actually on this page and its
+    // container is empty (no SSR content). An absent container also reports zero
+    // children, which used to fire a needless admin-ajax request on every single
+    // vacancy page. Favourite icons are still refreshed either way: related
+    // vacancy cards carry favourite buttons outside the archive.
+    var $multiposterVacancies = $('.multiposter-vacancies');
+    if ($multiposterVacancies.length && $multiposterVacancies.children().length === 0) {
         loadJobs();
     } else {
         updateFavoriteIcons();
@@ -243,6 +251,58 @@ jQuery(document).ready(function($) {
         });
     })();
 
+    // Feature 18: First-touch attribution (UTM source, else referring host)
+    // Captured client-side on purpose: vacancy pages are cached (plugin
+    // transients, page caches, CDN), so a value rendered into the HTML would be
+    // handed to every later visitor. Stored at the landing because by the time
+    // the applicant reaches the form the UTM has gone from the URL and
+    // document.referrer points at the previous internal page.
+    var MP_SOURCE_KEY = 'multiposter_source';
+    var MP_SOURCE_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+    function getStoredSource() {
+        try {
+            var stored = JSON.parse(localStorage.getItem(MP_SOURCE_KEY));
+            if (!stored || !stored.source || !stored.time) return '';
+            if (Date.now() - stored.time > MP_SOURCE_TTL) return '';
+            return stored.source;
+        } catch (e) { return ''; }
+    }
+
+    function storeSource(source) {
+        try {
+            localStorage.setItem(MP_SOURCE_KEY, JSON.stringify({ source: source, time: Date.now() }));
+        } catch (e) {}
+    }
+
+    function captureSource() {
+        var utm = '';
+        try {
+            utm = new URLSearchParams(window.location.search).get('utm_source') || '';
+        } catch (e) {}
+
+        // An explicit campaign click is the newest intent, so it replaces what
+        // was stored. A bare referrer only fills an empty or expired slot.
+        if (utm) {
+            storeSource(utm.slice(0, 100));
+            return;
+        }
+
+        if (getStoredSource()) return;
+
+        var referrer = '';
+        try {
+            var host = document.referrer ? new URL(document.referrer).hostname : '';
+            if (host && host !== window.location.hostname) {
+                referrer = host.replace(/^www\./, '');
+            }
+        } catch (e) {}
+
+        if (referrer) storeSource(referrer);
+    }
+
+    captureSource();
+
     // Feature 13: Application form submission
     $(document).on('submit', '#multiposter-application-form', function(e) {
         e.preventDefault();
@@ -256,6 +316,11 @@ jQuery(document).ready(function($) {
         var formData = new FormData(this);
         formData.append('action', 'multiposter_apply');
         formData.append('_ajax_nonce', $form.find('[name="multiposter_apply_nonce"]').val());
+
+        var mpSource = getStoredSource();
+        if (mpSource) {
+            formData.append('multiposter_source', mpSource);
+        }
 
         $.ajax({
             url: multiposter_ajax.ajax_url,
@@ -293,6 +358,11 @@ jQuery(document).ready(function($) {
         var formData = new FormData(this);
         formData.append('action', 'multiposter_register');
         formData.append('_ajax_nonce', $form.find('[name="multiposter_register_nonce"]').val());
+
+        var mpSource = getStoredSource();
+        if (mpSource) {
+            formData.append('multiposter_source', mpSource);
+        }
 
         $.ajax({
             url: multiposter_ajax.ajax_url,

@@ -4,6 +4,7 @@ import { PanelBody, RangeControl, ToggleControl } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
 
 registerBlockType('multiposter/vacancy-archive', {
+    apiVersion: 3,
     title: __('Vacancy Archive', 'jobit-vacancies-for-multiposter'),
     icon: 'list-view',
     category: 'widgets',

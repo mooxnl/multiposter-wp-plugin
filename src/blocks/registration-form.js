@@ -3,6 +3,7 @@ import { useBlockProps } from '@wordpress/block-editor';
 import { __ } from '@wordpress/i18n';
 
 registerBlockType('multiposter/registration-form', {
+    apiVersion: 3,
     title: __('Registration Form', 'jobit-vacancies-for-multiposter'),
     icon: 'id',
     category: 'widgets',

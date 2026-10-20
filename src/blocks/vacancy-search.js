@@ -3,6 +3,7 @@ import { useBlockProps } from '@wordpress/block-editor';
 import { __ } from '@wordpress/i18n';
 
 registerBlockType('multiposter/vacancy-search', {
+    apiVersion: 3,
     title: __('Vacancy Search', 'jobit-vacancies-for-multiposter'),
     icon: 'search',
     category: 'widgets',

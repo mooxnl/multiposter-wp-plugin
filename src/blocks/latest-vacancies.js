@@ -4,6 +4,7 @@ import { PanelBody, RangeControl, SelectControl } from '@wordpress/components';
 import { __ } from '@wordpress/i18n';
 
 registerBlockType('multiposter/latest-vacancies', {
+    apiVersion: 3,
     title: __('Latest Vacancies', 'jobit-vacancies-for-multiposter'),
     icon: 'star-filled',
     category: 'widgets',
