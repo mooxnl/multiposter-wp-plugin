@@ -109,14 +109,14 @@ jQuery(document).ready(function($) {
                 salary_max: salaryMax
             },
             beforeSend: function() {
-                $('.multiposter-loader').removeAttr('hidden');
+                $('.multiposter-loader').prop('hidden', false);
             },
             success: function(response) {
                 // 2.3 switched the server to wp_send_json (application/json), so
                 // jQuery has already parsed the body. Accept either an object or
                 // a JSON string for safety across cached browsers.
                 var data = typeof response === 'string' ? JSON.parse(response) : response;
-                $('.multiposter-loader').attr('hidden', '');
+                $('.multiposter-loader').prop('hidden', true);
                 $('.multiposter-vacancies').html(data.html);
                 $('.multiposter-pagination').html(data.pagination);
                 updateFavoriteIcons();
