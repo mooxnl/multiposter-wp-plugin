@@ -116,7 +116,7 @@ Nowhere on your site. Since version 2.10 a CV is only forwarded to the Multipost
 * Fix: on block themes (such as Twenty Twenty-Five) the vacancy archive now renders inside the theme's own header and footer template parts, with the theme's styles, instead of WordPress' bare fallback header and footer. It also no longer logs "Theme without header.php/footer.php is deprecated" on every archive view. The archive page now goes through WordPress' block-template canvas; a theme or Site Editor template named `archive-multiposter_vacancy` takes precedence, so the page can be customised there. The markup can also be changed with the new `multiposter_block_archive_template_content` filter. Classic themes are unchanged
 
 = 2.8 =
-* Tested with WordPress 7.2 and PHP 8.6
+* Tested with WordPress 7.2
 * The archive "per page" selector now binds its change handler with `.on('change')` instead of the deprecated `.change()` shorthand, so jQuery Migrate 3.6.0 (bundled with WordPress 7.2) no longer logs a deprecation warning ahead of the move to jQuery 4
 * The archive loading indicator is now shown and hidden through the `hidden` property instead of `removeAttr('hidden')`, which jQuery Migrate 3.6.0 flags because jQuery 4 no longer updates boolean properties that way
 * The front-end script is now loaded with the `defer` strategy (WordPress 6.3 and later), so it no longer blocks page rendering
