@@ -2,8 +2,8 @@
 Contributors: multiposternl
 Tags: vacancies, jobs, recruitment, job board, vacatures
 Requires at least: 5.8
-Tested up to: 7.1
-Stable tag: 2.7
+Tested up to: 7.2
+Stable tag: 2.8
 Requires PHP: 7.4
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -102,6 +102,10 @@ No. The plugin works standalone without an API key. You can create and manage va
 Applications are sent via email to the configured notification address, or to the site admin email as a fallback.
 
 == Changelog ==
+
+= 2.8 =
+* Tested with WordPress 7.2 and PHP 8.6
+* The archive "per page" selector now binds its change handler with `.on('change')` instead of the deprecated `.change()` shorthand, so jQuery Migrate 3.6.0 (bundled with WordPress 7.2) no longer logs a deprecation warning ahead of the move to jQuery 4
 
 = 2.7 =
 * Tested with WordPress 7.1
