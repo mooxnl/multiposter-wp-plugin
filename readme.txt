@@ -106,6 +106,8 @@ Applications are sent via email to the configured notification address, or to th
 = 2.8 =
 * Tested with WordPress 7.2 and PHP 8.6
 * The archive "per page" selector now binds its change handler with `.on('change')` instead of the deprecated `.change()` shorthand, so jQuery Migrate 3.6.0 (bundled with WordPress 7.2) no longer logs a deprecation warning ahead of the move to jQuery 4
+* The archive loading indicator is now shown and hidden through the `hidden` property instead of `removeAttr('hidden')`, which jQuery Migrate 3.6.0 flags because jQuery 4 no longer updates boolean properties that way
+* The front-end script is now loaded with the `defer` strategy (WordPress 6.3 and later), so it no longer blocks page rendering
 
 = 2.7 =
 * Tested with WordPress 7.1

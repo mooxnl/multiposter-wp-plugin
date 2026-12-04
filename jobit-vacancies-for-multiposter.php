@@ -164,7 +164,9 @@ function multiposter_enqueue_frontend_scripts() {
         plugins_url('assets/js/multiposter-front.js', __FILE__),
         array('jquery'),
         '2.8',
-        true
+        // Deferred in the footer (WordPress 6.3+). Older versions read the
+        // array as a truthy $in_footer and still load it in the footer.
+        array('in_footer' => true, 'strategy' => 'defer')
     );
     // Enqueue the registered script
     wp_enqueue_script('multiposter-front-js');
@@ -2656,6 +2658,7 @@ function multiposter_render_application_form($post_id) {
 // length rather than forwarded as received. Falls back to the historic
 // 'wordpress' value when nothing was captured, so direct traffic is unchanged.
 function multiposter_get_submitted_source() {
+    // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Only called from multiposter_handle_application() and the registration handler, after check_ajax_referer().
     $source = isset($_POST['multiposter_source']) ? sanitize_text_field(wp_unslash($_POST['multiposter_source'])) : '';
     $source = preg_replace('/[^A-Za-z0-9._\- ]/', '', $source);
     $source = trim(preg_replace('/\s+/', ' ', $source));
