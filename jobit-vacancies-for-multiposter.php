@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       Jobit Vacancies for Multiposter
- * Version:           2.9
+ * Version:           2.10
  * Text Domain:       jobit-vacancies-for-multiposter
  * Domain Path:       /languages
  * Description:       Publiceer jouw vacatures vanuit Multiposter op je eigen WordPress website.
@@ -2726,6 +2726,134 @@ function multiposter_get_submitted_source() {
     return $source !== '' ? $source : 'wordpress';
 }
 
+// =============================================
+// CV (resume) handling shared by the application and registration forms.
+//
+// Uploaded CVs are personal data. They are never stored in the public uploads
+// folder: the API body is read straight from PHP's upload temp file, and the
+// e-mail attachment is a short-lived copy in a private temp directory that is
+// deleted once the request is done.
+// =============================================
+
+/**
+ * Validate the uploaded `resume` file, if any.
+ *
+ * Sends a JSON error (and exits) when the file is invalid.
+ *
+ * @return array|null array('tmp_name' => string, 'name' => string) or null when no CV was uploaded.
+ */
+function multiposter_get_uploaded_resume() {
+    // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified by the calling AJAX handler.
+    if (!isset($_FILES['resume']) || empty($_FILES['resume']['name'])) {
+        return null;
+    }
+    $file = $_FILES['resume']; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.NonceVerification.Missing -- Validated below; nonce verified by the caller.
+
+    if (!empty($file['error']) || empty($file['tmp_name']) || !is_uploaded_file($file['tmp_name'])) {
+        wp_send_json_error(array('message' => __('Het uploaden van het bestand is mislukt.', 'jobit-vacancies-for-multiposter')));
+    }
+    $allowed_exts = array('pdf', 'doc', 'docx');
+    $filetype = wp_check_filetype_and_ext($file['tmp_name'], $file['name']);
+    if (empty($filetype['ext']) || !in_array($filetype['ext'], $allowed_exts, true)) {
+        wp_send_json_error(array('message' => __('Alleen PDF, DOC of DOCX bestanden zijn toegestaan.', 'jobit-vacancies-for-multiposter')));
+    }
+    if ($file['size'] > 5 * 1024 * 1024) {
+        wp_send_json_error(array('message' => __('Bestand is te groot (max 5MB).', 'jobit-vacancies-for-multiposter')));
+    }
+
+    // Keep the applicant's original file name, made safe for headers and file systems.
+    $name = sanitize_file_name(wp_basename($file['name']));
+    $name = str_replace(array('"', "\r", "\n"), '', $name);
+    if ($name === '' || strtolower(pathinfo($name, PATHINFO_EXTENSION)) !== $filetype['ext']) {
+        $name = 'cv.' . $filetype['ext'];
+    }
+
+    return array(
+        'tmp_name' => $file['tmp_name'],
+        'name'     => $name,
+    );
+}
+
+/**
+ * Multipart body part for the `resume` field of the candidates API.
+ *
+ * @param string     $boundary Multipart boundary.
+ * @param array|null $resume   Result of multiposter_get_uploaded_resume().
+ * @return string
+ */
+function multiposter_resume_multipart_part($boundary, $resume) {
+    if (empty($resume)) {
+        return '';
+    }
+    $file_contents = file_get_contents($resume['tmp_name']); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local upload temp file.
+    if ($file_contents === false) {
+        return '';
+    }
+    $part  = "--{$boundary}\r\n";
+    $part .= "Content-Disposition: form-data; name=\"resume\"; filename=\"{$resume['name']}\"\r\n";
+    $part .= "Content-Type: application/octet-stream\r\n\r\n";
+    $part .= $file_contents . "\r\n";
+    return $part;
+}
+
+/**
+ * Copy the CV to a private temp directory under its original name, so it can be
+ * attached to the notification e-mail. The copy is removed by
+ * multiposter_delete_resume_temp_files(), and at shutdown as a fallback.
+ *
+ * @param array|null $resume Result of multiposter_get_uploaded_resume().
+ * @return array List of attachment paths for wp_mail().
+ */
+function multiposter_resume_email_attachments($resume) {
+    if (empty($resume)) {
+        return array();
+    }
+    $dir = trailingslashit(get_temp_dir()) . 'multiposter-cv-' . wp_generate_password(20, false);
+    if (!wp_mkdir_p($dir)) {
+        return array();
+    }
+    multiposter_resume_temp_dirs($dir);
+    $path = trailingslashit($dir) . $resume['name'];
+    if (!copy($resume['tmp_name'], $path)) {
+        return array();
+    }
+    return array($path);
+}
+
+/**
+ * Remember (or return) the private temp directories created for this request.
+ *
+ * @param string|null $add Directory to register.
+ * @return string[]
+ */
+function multiposter_resume_temp_dirs($add = null) {
+    static $dirs = array();
+    if ($add !== null) {
+        if (empty($dirs)) {
+            register_shutdown_function('multiposter_delete_resume_temp_files');
+        }
+        $dirs[] = $add;
+    }
+    return $dirs;
+}
+
+/**
+ * Delete the temporary CV copies created for this request.
+ */
+function multiposter_delete_resume_temp_files() {
+    foreach (multiposter_resume_temp_dirs() as $dir) {
+        if (!is_dir($dir) || strpos(wp_basename($dir), 'multiposter-cv-') !== 0) {
+            continue;
+        }
+        foreach ((array) glob(trailingslashit($dir) . '*') as $file) {
+            if (is_file($file)) {
+                wp_delete_file($file);
+            }
+        }
+        @rmdir($dir); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged, WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- Best-effort cleanup of our own temp dir.
+    }
+}
+
 // AJAX handler for application form
 add_action('wp_ajax_multiposter_apply', 'multiposter_handle_application');
 add_action('wp_ajax_nopriv_multiposter_apply', 'multiposter_handle_application');
@@ -2754,24 +2882,8 @@ function multiposter_handle_application() {
         wp_send_json_error(array('message' => __('Ongeldig e-mailadres.', 'jobit-vacancies-for-multiposter')));
     }
 
-    // Handle file upload
-    $resume_path = '';
-    if (isset($_FILES['resume']) && !empty($_FILES['resume']['name'])) {
-        $file = $_FILES['resume']; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- File handled via wp_handle_upload().
-        $allowed_exts = array('pdf', 'doc', 'docx');
-        $filetype = wp_check_filetype_and_ext($file['tmp_name'], $file['name']);
-        if (empty($filetype['ext']) || !in_array($filetype['ext'], $allowed_exts, true)) {
-            wp_send_json_error(array('message' => __('Alleen PDF, DOC of DOCX bestanden zijn toegestaan.', 'jobit-vacancies-for-multiposter')));
-        }
-        if ($file['size'] > 5 * 1024 * 1024) {
-            wp_send_json_error(array('message' => __('Bestand is te groot (max 5MB).', 'jobit-vacancies-for-multiposter')));
-        }
-        $upload = wp_handle_upload($file, array('test_form' => false));
-        if (isset($upload['error'])) {
-            wp_send_json_error(array('message' => $upload['error']));
-        }
-        $resume_path = $upload['file'];
-    }
+    // Validate the CV; it is never stored in the public uploads folder.
+    $resume = multiposter_get_uploaded_resume();
 
     $email_mode = get_option('multiposter_form_email_mode', 'api_only');
     $api_key = get_option('multiposter_api_key');
@@ -2806,14 +2918,7 @@ function multiposter_handle_application() {
             $body .= "{$value}\r\n";
         }
 
-        if (!empty($resume_path) && file_exists($resume_path)) {
-            $file_contents = file_get_contents($resume_path);
-            $filename = basename($resume_path);
-            $body .= "--{$boundary}\r\n";
-            $body .= "Content-Disposition: form-data; name=\"resume\"; filename=\"{$filename}\"\r\n";
-            $body .= "Content-Type: application/octet-stream\r\n\r\n";
-            $body .= $file_contents . "\r\n";
-        }
+        $body .= multiposter_resume_multipart_part($boundary, $resume);
 
         $body .= "--{$boundary}--\r\n";
 
@@ -2849,8 +2954,9 @@ function multiposter_handle_application() {
                 __('Telefoon', 'jobit-vacancies-for-multiposter'), $tel,
                 $motivation
             );
-            $attachments = !empty($resume_path) ? array($resume_path) : array();
+            $attachments = multiposter_resume_email_attachments($resume);
             wp_mail($notification_email, $subject, $message, '', $attachments);
+            multiposter_delete_resume_temp_files();
         }
     }
 
@@ -2948,24 +3054,8 @@ function multiposter_handle_registration() {
         wp_send_json_error(array('message' => __('Ongeldig e-mailadres.', 'jobit-vacancies-for-multiposter')));
     }
 
-    // Handle file upload
-    $resume_path = '';
-    if (isset($_FILES['resume']) && !empty($_FILES['resume']['name'])) {
-        $file = $_FILES['resume']; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- File handled via wp_handle_upload().
-        $allowed_exts = array('pdf', 'doc', 'docx');
-        $filetype = wp_check_filetype_and_ext($file['tmp_name'], $file['name']);
-        if (empty($filetype['ext']) || !in_array($filetype['ext'], $allowed_exts, true)) {
-            wp_send_json_error(array('message' => __('Alleen PDF, DOC of DOCX bestanden zijn toegestaan.', 'jobit-vacancies-for-multiposter')));
-        }
-        if ($file['size'] > 5 * 1024 * 1024) {
-            wp_send_json_error(array('message' => __('Bestand is te groot (max 5MB).', 'jobit-vacancies-for-multiposter')));
-        }
-        $upload = wp_handle_upload($file, array('test_form' => false));
-        if (isset($upload['error'])) {
-            wp_send_json_error(array('message' => $upload['error']));
-        }
-        $resume_path = $upload['file'];
-    }
+    // Validate the CV; it is never stored in the public uploads folder.
+    $resume = multiposter_get_uploaded_resume();
 
     $email_mode = get_option('multiposter_registration_email_mode', 'api_only');
     $api_key = get_option('multiposter_api_key');
@@ -2999,14 +3089,7 @@ function multiposter_handle_registration() {
             $body .= "{$value}\r\n";
         }
 
-        if (!empty($resume_path) && file_exists($resume_path)) {
-            $file_contents = file_get_contents($resume_path);
-            $filename = basename($resume_path);
-            $body .= "--{$boundary}\r\n";
-            $body .= "Content-Disposition: form-data; name=\"resume\"; filename=\"{$filename}\"\r\n";
-            $body .= "Content-Type: application/octet-stream\r\n\r\n";
-            $body .= $file_contents . "\r\n";
-        }
+        $body .= multiposter_resume_multipart_part($boundary, $resume);
 
         $body .= "--{$boundary}--\r\n";
 
@@ -3038,8 +3121,9 @@ function multiposter_handle_registration() {
                 __('Telefoon', 'jobit-vacancies-for-multiposter'), $tel,
                 $motivation
             );
-            $attachments = !empty($resume_path) ? array($resume_path) : array();
+            $attachments = multiposter_resume_email_attachments($resume);
             wp_mail($notification_email, $subject, $message, '', $attachments);
+            multiposter_delete_resume_temp_files();
         }
     }
 

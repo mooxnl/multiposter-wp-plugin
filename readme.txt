@@ -3,7 +3,7 @@ Contributors: multiposternl
 Tags: vacancies, jobs, recruitment, job board, vacatures
 Requires at least: 5.8
 Tested up to: 7.2
-Stable tag: 2.9
+Stable tag: 2.10
 Requires PHP: 7.4
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
@@ -101,7 +101,16 @@ No. The plugin works standalone without an API key. You can create and manage va
 
 Applications are sent via email to the configured notification address, or to the site admin email as a fallback.
 
+= Where are uploaded CVs stored? =
+
+Nowhere on your site. Since version 2.10 a CV is only forwarded to the Multiposter API and/or attached to the notification e-mail, and the temporary copy is deleted immediately afterwards. Versions before 2.10 left CVs in `wp-content/uploads/<year>/<month>/`; see the 2.10 changelog for how to clean those up.
+
 == Changelog ==
+
+= 2.10 =
+* Privacy fix: CVs uploaded through the application and registration forms were stored in the public uploads folder (`wp-content/uploads/YYYY/MM/<file name>`) and never deleted, so every applicant's CV stayed downloadable at a guessable URL. CVs are no longer written to the uploads folder at all: the file sent to the Multiposter API is read straight from PHP's temporary upload, and the e-mail attachment is a short-lived copy in a private temp directory that is deleted as soon as the mail has been sent (also when sending fails). The API still receives the `resume` field and the e-mail attachment keeps the applicant's original file name
+* The CV validation (PDF, DOC or DOCX, max 5 MB) is now shared by the application and registration forms
+* Upgrading from an earlier version: CVs that earlier versions left behind are not deleted automatically, because they cannot be told apart reliably from other documents in the media folder. Look in `wp-content/uploads/<year>/<month>/` for PDF, DOC and DOCX files that do not appear in the Media Library and remove the ones that are applicant CVs
 
 = 2.9 =
 * Fix: on block themes (such as Twenty Twenty-Five) the vacancy archive now renders inside the theme's own header and footer template parts, with the theme's styles, instead of WordPress' bare fallback header and footer. It also no longer logs "Theme without header.php/footer.php is deprecated" on every archive view. The archive page now goes through WordPress' block-template canvas; a theme or Site Editor template named `archive-multiposter_vacancy` takes precedence, so the page can be customised there. The markup can also be changed with the new `multiposter_block_archive_template_content` filter. Classic themes are unchanged
