@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name:       Jobit Vacancies for Multiposter
- * Version:           2.8
+ * Version:           2.9
  * Text Domain:       jobit-vacancies-for-multiposter
  * Domain Path:       /languages
  * Description:       Publiceer jouw vacatures vanuit Multiposter op je eigen WordPress website.
@@ -1828,13 +1828,72 @@ function multiposter_shortcode_archive( $atts ) {
 
 add_filter('template_include', 'multiposter_custom_archive_template');
 function multiposter_custom_archive_template($template) {
-    if (is_post_type_archive('multiposter_vacancy')) { // Replace 'jobs' with your post type name
+    if (is_post_type_archive('multiposter_vacancy')) {
+        // Block themes have no header.php/footer.php, so the classic template
+        // below would fall back to WordPress' deprecated theme-compat header
+        // and footer. Let core's block-template canvas render the page instead.
+        if (multiposter_use_block_archive_template($template)) {
+            return $template;
+        }
         $plugin_template = plugin_dir_path(__FILE__) . 'template/archive-jobs.php';
         if (file_exists($plugin_template)) {
             return $plugin_template;
         }
     }
     return $template;
+}
+
+/**
+ * On a block theme, render the vacancy archive through core's block-template
+ * canvas (template-canvas.php) so the page gets the theme's own document
+ * shell, header and footer template parts, global styles and wp_head/wp_footer.
+ *
+ * Core has already resolved a block template for this request by the time
+ * template_include runs. If that template was made for this archive
+ * (archive-multiposter_vacancy, from the theme or the Site Editor), it is kept
+ * untouched so site owners can customise the page. Otherwise the theme's
+ * generic archive/index template, whose query loop would list vacancies as
+ * plain posts, is swapped for header + vacancy archive + footer.
+ *
+ * Returns false (keep the classic PHP template) on classic themes, on
+ * WordPress versions without block themes, or when core did not pick the
+ * block-template canvas.
+ */
+function multiposter_use_block_archive_template($template) {
+    global $_wp_current_template_id, $_wp_current_template_content;
+
+    if (!function_exists('wp_is_block_theme') || !wp_is_block_theme()) {
+        return false;
+    }
+    if (basename((string) $template) !== 'template-canvas.php') {
+        return false;
+    }
+
+    $template_id = (string) $_wp_current_template_id;
+    if (substr($template_id, -strlen('//archive-multiposter_vacancy')) === '//archive-multiposter_vacancy') {
+        return true;
+    }
+
+    // The shortcode is expanded by get_the_block_template_html(). It does not
+    // depend on the (built) Vacancy Archive block being registered.
+    $content = '<!-- wp:template-part {"slug":"header","tagName":"header"} /-->'
+        . '<!-- wp:group {"className":"multiposter-archive-page","layout":{"type":"constrained"}} -->'
+        . '<div class="wp-block-group multiposter-archive-page">'
+        . '<!-- wp:group {"align":"wide","layout":{"type":"default"}} -->'
+        . '<div class="wp-block-group alignwide">[multiposter_archive]</div>'
+        . '<!-- /wp:group -->'
+        . '</div>'
+        . '<!-- /wp:group -->'
+        . '<!-- wp:template-part {"slug":"footer","tagName":"footer"} /-->';
+
+    /**
+     * Filters the block markup used for the vacancy archive on block themes.
+     *
+     * @param string $content Block template markup.
+     */
+    $_wp_current_template_content = apply_filters('multiposter_block_archive_template_content', $content);
+
+    return true;
 }
 
 
