@@ -149,7 +149,7 @@ jQuery(document).ready(function($) {
     }
 
     // Per-page change
-    $('#multiposter-per-page').change(function() {
+    $('#multiposter-per-page').on('change', function() {
         loadJobs(1, $(this).val());
     });
 
